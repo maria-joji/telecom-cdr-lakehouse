@@ -1,9 +1,37 @@
 # Databricks notebook source
-# BRONZE: load raw files, as-is, with audit columns
-#
-# TODO 1  Read config/sources.json (or a config Delta table) and loop over active sources
-# TODO 2  Read one CDR file with header=True and every column as string (no inferSchema)
-# TODO 3  Add file_name (hint: _metadata.file_name), ingest_ts and run_id
-# TODO 4  Make it rerun-safe: delete existing rows for this file_name, then append
-# TODO 5  Write a row to file_audit and process_audit
-# TODO 6  Check: row count in file = row count loaded; write recon_audit
+import uuid
+from pyspark.sql import functions as F
+base="/Volumes/workspace/telecom/raw"
+src=f"{base}/cdr"
+chk=f"{base}/_checkpoints/bronze_cdr"
+target="workspace.telecom.bronze_cdr"
+run_id=str(uuid.uuid4())
+
+# COMMAND ----------
+
+raw=(spark.readStream.format("cloudFiles")
+     .option("cloudFiles.format","csv")
+     .option("header",True)
+     .option("cloudFiles.schemaLocation",chk)
+     .load(src))
+
+bronze=(raw.withColumn("file_name",F.col("_metadata.file_name"))
+        .withColumn("ingest_ts",F.current_timestamp())
+        .withColumn("run_id",F.lit(run_id)))
+(bronze.writeStream
+ .option("checkpointLocation",chk)
+ .trigger(availableNow=True)
+ .toTable(target)
+ .awaitTermination())
+
+# COMMAND ----------
+
+spark.sql(f"SELECT file_name, COUNT(*) AS rows FROM {target} GROUP BY file_name ORDER BY file_name").show()
+spark.sql(f"SELECT COUNT(*) FROM {target}").show()
+
+# COMMAND ----------
+
+spark.sql("select count(*) from workspace.telecom.bronze_cdr").show()
+spark.sql("DESCRIBE HISTORY workspace.telecom.bronze_cdr").select("version","timestamp","operation").show(truncate=False)
+spark.table("workspace.telecom.bronze_cdr").printSchema()
+          
